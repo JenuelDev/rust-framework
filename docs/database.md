@@ -86,6 +86,8 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
 ```
 
+To read a file that nothing changes while your application runs, such as data you ship with each release, add `immutable=1` to its URL (`sqlite://storage/app/content.sqlite?immutable=1`) or call `immutable(true)` on `SqliteOptions`. SQLite then opens the file read-only, takes no locks, and never creates `-wal`, `-shm`, or journal files beside it. A `mode=ro` connection to a WAL-mode file does create them. SQLite trusts that an immutable file never changes, so don't write to it while a connection has it open: queries may then return wrong results or report the database as corrupt.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 

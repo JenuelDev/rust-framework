@@ -389,17 +389,8 @@ pub(crate) fn parse_sqlite_url(raw: &str) -> Result<SqliteOptions> {
                         .map_err(|_| crate::error::fail(format!("unknown value {value:?} for `busy_timeout`")))?;
                     options.busy_timeout = Duration::from_millis(millis).into();
                 }
-                "foreign_keys" => {
-                    options.foreign_keys = match value.to_ascii_lowercase().as_str() {
-                        "1" | "true" | "on" | "yes" => true,
-                        "0" | "false" | "off" | "no" => false,
-                        _ => {
-                            return Err(crate::error::fail(format!(
-                                "unknown value {value:?} for `foreign_keys`"
-                            )));
-                        }
-                    };
-                }
+                "foreign_keys" => options.foreign_keys = sqlite_flag(&value, "foreign_keys")?,
+                "immutable" => options.immutable = sqlite_flag(&value, "immutable")?,
                 "statement_cache_capacity" => {
                     options.statement_cache_capacity = value.parse().map_err(|_| {
                         crate::error::fail(format!("unknown value {value:?} for `statement_cache_capacity`"))
@@ -411,4 +402,13 @@ pub(crate) fn parse_sqlite_url(raw: &str) -> Result<SqliteOptions> {
     }
 
     Ok(options)
+}
+
+#[cfg(feature = "database-sqlite")]
+fn sqlite_flag(value: &str, key: &str) -> Result<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Ok(true),
+        "0" | "false" | "off" | "no" => Ok(false),
+        _ => Err(crate::error::fail(format!("unknown value {value:?} for `{key}`"))),
+    }
 }
