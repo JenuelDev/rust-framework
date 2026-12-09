@@ -1,9 +1,10 @@
 #![cfg(feature = "database-sqlite")]
 
+use std::path::Path;
 use std::time::Duration;
 
 use laravel::config::Env;
-use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source};
+use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source, SqliteOptions};
 use laravel::db::{DatabaseManager, Driver};
 
 fn manager() -> DatabaseManager {
@@ -93,6 +94,99 @@ async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> larav
             .contains("journal_mode")
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn immutable_reads_a_wal_file_without_creating_files_beside_it() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    // The driver opens an immutable file through a `file:` URI, so these must reach SQLite unchanged.
+    // Windows doesn't allow `?` in a file name.
+    let name = if cfg!(windows) {
+        "100% #1 é"
+    } else {
+        "100% sure? #1 é"
+    };
+    let folder = directory.path().join(name);
+    std::fs::create_dir(&folder)?;
+    let path = folder.join("content.sqlite");
+
+    let writer = manager().connect(ConnectionConfig::sqlite(
+        SqliteOptions::new().filename(&path).create_if_missing(true),
+    ))?;
+    assert_eq!(
+        writer.query("PRAGMA journal_mode").scalar::<String>().await?.as_deref(),
+        Some("wal")
+    );
+    writer.query("CREATE TABLE verses (text TEXT)").statement().await?;
+    writer
+        .query("INSERT INTO verses VALUES ('In the beginning')")
+        .statement()
+        .await?;
+    writer.close().await;
+    assert_eq!(files_in(&folder), ["content.sqlite"]);
+
+    let reader = manager().connect(ConnectionConfig::sqlite(
+        SqliteOptions::new().filename(&path).immutable(true),
+    ))?;
+    assert_eq!(
+        reader
+            .query("SELECT text FROM verses")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("In the beginning")
+    );
+    assert!(
+        reader
+            .query("INSERT INTO verses VALUES ('Amen')")
+            .statement()
+            .await
+            .is_err()
+    );
+    assert_eq!(files_in(&folder), ["content.sqlite"]);
+    reader.close().await;
+    assert_eq!(files_in(&folder), ["content.sqlite"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_urls_accept_immutable() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("content.sqlite");
+    let writer = manager().connect(ConnectionConfig::new(format!("sqlite://{}?mode=rwc", path.display())))?;
+    writer.query("CREATE TABLE verses (text TEXT)").statement().await?;
+    writer.close().await;
+
+    let reader = manager().connect(ConnectionConfig::new(format!(
+        "sqlite://{}?immutable=1",
+        path.display()
+    )))?;
+    assert!(reader.query("SELECT text FROM verses").select().await?.is_empty());
+    assert!(reader.query("DROP TABLE verses").statement().await.is_err());
+    reader.close().await;
+    assert_eq!(files_in(directory.path()), ["content.sqlite"]);
+
+    let error = manager()
+        .connect(ConnectionConfig::new("sqlite::memory:?immutable=sometimes"))?
+        .query("SELECT 1")
+        .select()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(r#"unknown value "sometimes" for `immutable`"#),
+        "{error}"
+    );
+    Ok(())
+}
+
+fn files_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 #[tokio::test]
