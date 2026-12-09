@@ -957,6 +957,10 @@ pub struct SqliteOptions {
     pub create_if_missing: bool,
     /// Open the database in read-only mode. Defaults to `false`.
     pub read_only: bool,
+    /// Open the file as immutable (`immutable=1`): read-only, without locks, and without the `-wal`,
+    /// `-shm`, or journal files SQLite otherwise creates beside it, even for a WAL-mode database. Only
+    /// for a file nothing changes while it's open. Defaults to `false`.
+    pub immutable: bool,
     /// Enable SQLite shared-cache mode (`cache=shared`). Defaults to `false`.
     pub shared_cache: bool,
     /// Journal mode applied on open. Defaults to `WAL` for writable file databases.
@@ -988,6 +992,7 @@ impl SqliteOptions {
             in_memory: true,
             create_if_missing: false,
             read_only: false,
+            immutable: false,
             shared_cache: false,
             journal_mode: None,
             synchronous: None,
@@ -1022,6 +1027,12 @@ impl SqliteOptions {
     #[must_use]
     pub const fn read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    #[must_use]
+    pub const fn immutable(mut self, immutable: bool) -> Self {
+        self.immutable = immutable;
         self
     }
 

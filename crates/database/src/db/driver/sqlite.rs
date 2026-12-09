@@ -2,6 +2,7 @@
 //! `InterruptHandle` cancellation on future drop.
 
 use std::fmt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use futures_util::stream::BoxStream;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
+use percent_encoding::{AsciiSet, CONTROLS, percent_encode};
 use rusqlite::types::{Value as SqliteParam, ValueRef};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use tokio::sync::oneshot;
@@ -381,8 +383,11 @@ impl Drop for SqliteConn {
 }
 
 fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
+    let in_memory = options.in_memory || options.filename == Path::new(":memory:");
+    let immutable = options.immutable && !in_memory;
+    let read_only = options.read_only || immutable;
     let mut flags = OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if options.read_only {
+    if read_only {
         flags |= OpenFlags::SQLITE_OPEN_READ_ONLY;
     } else {
         flags |= OpenFlags::SQLITE_OPEN_READ_WRITE;
@@ -396,7 +401,6 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
         flags |= OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
     }
 
-    let in_memory = options.in_memory || options.filename == std::path::Path::new(":memory:");
     let conn = if in_memory {
         if options.shared_cache {
             flags |= OpenFlags::SQLITE_OPEN_URI;
@@ -404,6 +408,9 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
         } else {
             Connection::open_in_memory_with_flags(flags)
         }
+    } else if immutable {
+        flags |= OpenFlags::SQLITE_OPEN_URI;
+        Connection::open_with_flags(immutable_uri(&options.filename), flags)
     } else {
         Connection::open_with_flags(&options.filename, flags)
     }
@@ -422,7 +429,7 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
 
     if let Some(mode) = options
         .journal_mode
-        .or_else(|| (!options.read_only && !in_memory).then_some(SqliteJournalMode::Wal))
+        .or_else(|| (!read_only && !in_memory).then_some(SqliteJournalMode::Wal))
     {
         pragmas.push_str("PRAGMA journal_mode = ");
         pragmas.push_str(mode.as_str());
@@ -436,6 +443,46 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
 
     conn.execute_batch(&pragmas).map_err(map_rusqlite_error)?;
     Ok(conn)
+}
+
+/// The `file:` URI that opens `path` with `immutable=1`, which only a URI filename can carry.
+///
+/// `%`, `?`, `#`, control characters, and non-ASCII bytes are percent-encoded, so SQLite reads the
+/// path back exactly. An absolute path gets an empty authority (`file:///srv/data.db`), so one that
+/// starts with `//` isn't read as a host.
+fn immutable_uri(path: &Path) -> String {
+    const ESCAPED: &AsciiSet = &CONTROLS.add(b'%').add(b'?').add(b'#');
+
+    let scheme = if path.is_absolute() { "file://" } else { "file:" };
+    format!("{scheme}{}?immutable=1", percent_encode(&uri_path(path), ESCAPED))
+}
+
+#[cfg(unix)]
+fn uri_path(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+
+    path.as_os_str().as_bytes().to_vec()
+}
+
+/// The path with `/` separators, no verbatim `\\?\` prefix, and a `/` before a drive letter, which
+/// SQLite strips again (`file:///C:/data.db`). A UNC path keeps its leading `//`. A path that isn't
+/// valid Unicode can't be named, so SQLite fails to open its lossy form.
+#[cfg(not(unix))]
+fn uri_path(path: &Path) -> Vec<u8> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = match text.strip_prefix("//?/") {
+        Some(rest) => rest
+            .strip_prefix("UNC/")
+            .map_or_else(|| rest.to_owned(), |unc| format!("//{unc}")),
+        None => text,
+    };
+    let text = if text.as_bytes().get(1) == Some(&b':') {
+        format!("/{text}")
+    } else {
+        text
+    };
+
+    text.into_bytes()
 }
 
 fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
