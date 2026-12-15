@@ -789,12 +789,18 @@ impl Compiler<'_> {
     /// Read the value at a JSON path as text, or as `jsonb` on PostgreSQL when `jsonb` is set.
     fn json_read(&mut self, path: &JsonPath, jsonb: bool) -> Result<()> {
         match self.driver {
+            // `->` reads a JSON null as the `jsonb` value `null`, which compares like any other value,
+            // so `nullif` reads it as NULL, as `->>` does.
+            Driver::Postgres if jsonb => {
+                self.sql.push_str("nullif(");
+                self.column_name(&path.column);
+                self.sql.push_str("::jsonb");
+                self.json_arrows(&path.keys, false)?;
+                self.sql.push_str(", 'null'::jsonb)");
+            }
             Driver::Postgres => {
                 self.column_name(&path.column);
-                if jsonb {
-                    self.sql.push_str("::jsonb");
-                }
-                self.json_arrows(&path.keys, !jsonb)?;
+                self.json_arrows(&path.keys, true)?;
             }
             // `json_unquote` reads a JSON null as the text "null". Comparing JSON types works under any collation.
             Driver::MySql | Driver::MariaDb => {
@@ -1214,12 +1220,17 @@ impl Compiler<'_> {
                             self.bind(Value::Text(Some(value.to_json_string()?.into())));
                             self.sql.push(')');
                         }
-                        (_, ExprKind::Value(Value::Boolean(Some(value)))) => {
-                            self.sql.push_str(if *value { "true" } else { "false" });
+                        // MySQL and MariaDB read a fraction in JSON text as a double, so a decimal
+                        // is written as a literal to keep its exact digits.
+                        (_, ExprKind::Value(Value::Decimal(Some(value)))) => {
+                            let _ = write!(self.sql, "{value}");
                         }
-                        (_, ExprKind::Value(json @ Value::Json(Some(_)))) => {
+                        // Any other bound value would be converted from its SQL type, which turns
+                        // dates into MySQL datetimes and bytes into base64 strings, so bind the
+                        // value's JSON text, as PostgreSQL and SQLite do.
+                        (_, ExprKind::Value(value)) => {
                             self.sql.push_str("json_extract(");
-                            self.bind(Value::Text(Some(json.to_json_string()?.into())));
+                            self.bind(Value::Text(Some(value.to_json_string()?.into())));
                             self.sql.push_str(", '$')");
                         }
                         _ => self.expr(value)?,

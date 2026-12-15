@@ -1351,6 +1351,8 @@ To delete all pending jobs from a queue, run `queue:clear`:
 laravel queue:clear redis --queue=emails
 ```
 
+Because clearing can't be undone, `queue:clear` asks for confirmation in production. Pass `--force` to skip the prompt.
+
 > [!NOTE]
 > When using [Laravel Cloud managed queues](#laravel-cloud), permanently failed jobs are tracked in the Laravel Cloud dashboard rather than your database's `failed_jobs` table. You can inspect error details and payloads, retry individual or bulk failed jobs, and delete failed records directly from the dashboard without running CLI commands against your server.
 
@@ -1361,7 +1363,7 @@ Workers dispatch [events](events.md) in `laravel::queue::events` as they process
 
 Both `JobProcessed` and `JobFailed` include an `event.job` field of type `JobInfo` describing the job: `id`, `name`, `connection`, `queue`, and the 1-based `attempt` number.
 
-`JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `MissingModels`, `Retrying`, or `Failed`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
+`JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `MissingModels`, `Retrying`, or `Failed`. For `Retrying` and `Failed` outcomes, and for `Released` when a rate limit releases the job, `event.error` is `Some` with the error. Otherwise, `event.error` is `None`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
 
 ```rust
 use laravel::event::{Event, listener};
@@ -1763,6 +1765,17 @@ queue.assert_batched(|batch| {
 ```
 
 Inside the predicate, you can also inspect `then()`, `catch()`, `finally()`, and `allows_failures()`. Call `queue.assert_nothing_batched()` to verify no batches were dispatched.
+
+When you want to assert on the jobs inside a batch without indexing into `batch.jobs()` or unwrapping chains by hand, use `assert_batched_job`, `assert_batched_job_times`, or `assert_batched_job_where`. These assertions search every dispatched batch and flatten any chains inside a batch:
+
+```rust
+queue.assert_batched_job::<ImportCsv>();
+queue.assert_batched_job_times::<ImportCsv>(3);
+
+queue.assert_batched_job_where::<ImportCsv>(|job| job.rows == (1..=100));
+```
+
+You may also call `batched_jobs::<T>()` to retrieve every batched job of a type in dispatch order.
 
 Because the fake does not execute batch callbacks, you can test callbacks directly with `app.callback`. By default, the callback receives a synthetic single-job batch, which you can customize with `total_jobs`, `failed_jobs`, and related builders:
 
